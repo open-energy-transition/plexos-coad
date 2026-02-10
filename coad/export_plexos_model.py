@@ -578,9 +578,27 @@ def get_time_varying_data(cur, obj_list_super, prefix=""):
     delta = 999  # match the delta used in create_csv_dict
     istart = 0
 
+    # Some XML exports omit date_to entirely; avoid failing the query in that case.
+    try:
+        cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (f"{prefix}date_to",),
+        )
+        has_date_to = cur.fetchone() is not None
+    except Exception:
+        has_date_to = False
+
     while istart < len(obj_list_super):
         batch = obj_list_super[istart : istart + delta]
         placeholders = ",".join(["?"] * len(batch))
+
+        date_to_select = "dt.date as date_to" if has_date_to else "NULL as date_to"
+        date_to_join = (
+            f"LEFT JOIN {prefix}date_to dt ON d.data_id = dt.data_id"
+            if has_date_to
+            else ""
+        )
+        date_to_filter = "OR dt.data_id IS NOT NULL" if has_date_to else ""
 
         query = (
             f"""
@@ -590,7 +608,7 @@ def get_time_varying_data(cur, obj_list_super, prefix=""):
                 p.name as property,
                 d.value,
                 df.date as date_from,
-                dt.date as date_to,
+                {date_to_select},
                 CASE WHEN ts_obj.class_id = ? THEN ts_obj.name ELSE NULL END as timeslice,
                 d.data_id
             FROM {prefix}data d
@@ -599,16 +617,21 @@ def get_time_varying_data(cur, obj_list_super, prefix=""):
             JOIN {prefix}object o ON m.child_object_id = o.object_id
             JOIN {prefix}class c ON o.class_id = c.class_id
             LEFT JOIN {prefix}date_from df ON d.data_id = df.data_id
-            LEFT JOIN {prefix}date_to dt ON d.data_id = dt.data_id
+            {date_to_join}
             LEFT JOIN {prefix}tag t ON d.data_id = t.data_id
             LEFT JOIN {prefix}object ts_obj ON t.object_id = ts_obj.object_id
-            WHERE (df.data_id IS NOT NULL OR dt.data_id IS NOT NULL OR t.data_id IS NOT NULL)
+            WHERE (
+                df.data_id IS NOT NULL
+                {date_to_filter}
+                OR (t.data_id IS NOT NULL AND ts_obj.class_id = ?)
+            )
               AND m.child_object_id IN (%s)
         """
             % placeholders
         )
 
-        params = [timeslice_class_id if timeslice_class_id is not None else -1]
+        timeslice_id = timeslice_class_id if timeslice_class_id is not None else -1
+        params = [timeslice_id, timeslice_id]
         params.extend(batch)
 
         try:
